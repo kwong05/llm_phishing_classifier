@@ -39,5 +39,6 @@ for p in dev_prompts:
         print("-----------------------------------------------------------------------------------------\n")
 
 output_data.output_text_human(results)
+output_data.output_deltas(latency)
 
 print("To recap, the path used was: ", path)
