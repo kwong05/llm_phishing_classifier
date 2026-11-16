@@ -19,3 +19,8 @@ def output_text_human(results_list):
         else:
             f.write("Error\n")
 
+# given a list of time deltas, output the deltas to a file
+def output_deltas(deltas_list):
+    f = open('latencies.txt', 'w')
+    for delta in deltas_list:
+        f.write(f"{delta}\n")
