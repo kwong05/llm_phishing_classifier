@@ -9,7 +9,8 @@ import baseline
 
 
 def email(no, body, kind="Valid", source="CEAS", language="en", original=None):
-    return {"No.": no, "Original_ID": original or no, "Sender": "a@b.com", "Subject": "s",
+    original = no if original is None else original
+    return {"No.": no, "Original_ID": original, "Sender": "a@b.com", "Subject": "s",
             "Body": body, "URL": None, "Type": kind, "Source": source, "Language": language}
 
 
@@ -42,6 +43,42 @@ class LoadSplits(unittest.TestCase):
             counts[group, e["Type"]] = counts.get((group, e["Type"]), 0) + 1
         self.assertEqual(counts, {("human", "Phishing"): 91, ("human", "Valid"): 87,
                                   ("llm", "Phishing"): 91, ("llm", "Valid"): 87})
+
+
+class WithinSetFolds(unittest.TestCase):
+    def assert_never_split(self, folds, related):
+        for train_rows, test_rows in folds:
+            for ids in related:
+                self.assertFalse(set(ids) & set(train_rows) and set(ids) & set(test_rows),
+                                 f"{ids} leak across a fold")
+
+    def test_rewrites_and_duplicate_bodies_stay_in_the_same_fold(self):
+        test, related = [], []
+        for n in range(20):
+            kind = "Phishing" if n % 2 else "Valid"
+            body = f"message {n} alpha{n} beta{n} gamma{n} delta{n} epsilon{n}"
+            test.append(("human", email(n, body, kind)))
+            test.append(("llm", email(100 + n, f"rewritten {n} " * 3, kind, original=n)))
+            related.append([2 * n, 2 * n + 1])
+        # same body under a different ID
+        test.append(("human", email(50, test[0][1]["Body"], "Valid")))
+        related[0].append(40)
+
+        folds = baseline.within_set_folds(test)
+
+        self.assert_never_split(folds, related)
+        self.assertEqual(sorted(i for _, rows in folds for i in rows), list(range(41)))
+
+    def test_no_real_email_is_split_from_its_rewrite(self):
+        _, test = baseline.load_splits(baseline.DATA_DIR)
+        related = {}
+        for i, (_, e) in enumerate(test):
+            related.setdefault(e["Original_ID"], []).append(i)
+
+        folds = baseline.within_set_folds(test)
+
+        self.assertEqual({len(ids) for ids in related.values()}, {2})
+        self.assert_never_split(folds, related.values())
 
 
 class Metrics(unittest.TestCase):

@@ -1,7 +1,9 @@
 """Traditional ML baseline: TF-IDF + Logistic Regression.
 
-Trains on the public human-written emails and predicts on the same four test files
-that the LLM classifier uses. Run with: python baseline.py
+Predicts on the same four test files that the LLM classifier uses, in two setups:
+1. main: train on the public human-written emails (separate training data)
+2. within-set: 5-fold cross-validation inside the test files themselves
+Run with: python baseline.py
 """
 import csv
 import json
@@ -11,7 +13,7 @@ from pathlib import Path
 
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import StratifiedKFold, cross_val_predict
+from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold, cross_val_predict
 from sklearn.pipeline import make_pipeline
 
 import ingest_data
@@ -30,6 +32,11 @@ def words(email):
 def shingles(email):
     w = words(email)
     return {tuple(w[i:i + 5]) for i in range(max(1, len(w) - 4))}
+
+
+def near_duplicates(a, b):
+    """Compare two shingle sets."""
+    return bool(a | b) and len(a & b) / len(a | b) >= NEAR_DUPLICATE
 
 
 def load_splits(data_dir):
@@ -51,11 +58,35 @@ def load_splits(data_dir):
         if body in seen:
             continue
         mine = shingles(email)
-        if any(len(mine & s) / len(mine | s) >= NEAR_DUPLICATE for s in test_shingles if mine | s):
+        if any(near_duplicates(mine, s) for s in test_shingles):
             continue
         seen.add(body)
         train.append(email)
     return train, test
+
+
+def within_set_folds(test, seed=SEED):
+    """5 folds over the test emails; rewrites and near-duplicates never get separated."""
+    group = list(range(len(test)))
+    sets = [shingles(email) for _, email in test]
+    for i, (_, a) in enumerate(test):
+        for j, (_, b) in enumerate(test[:i]):
+            if a["Original_ID"] == b["Original_ID"] or near_duplicates(sets[i], sets[j]):
+                old, new = group[i], group[j]
+                group = [new if g == old else g for g in group]
+
+    labels = [email["Type"] == "Phishing" for _, email in test]
+    splitter = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=seed)
+    return list(splitter.split(labels, labels, group))
+
+
+def metrics_by_group(test, predicted):
+    result = {}
+    for group in ("human", "llm"):
+        rows = [i for i, (g, _) in enumerate(test) if g == group]
+        result[group] = metrics([test[i][1]["Type"] == "Phishing" for i in rows],
+                                [predicted[i] for i in rows])
+    return result
 
 
 def metrics(truth, predicted):
@@ -97,25 +128,28 @@ def main():
         latencies.append(time.perf_counter() - start)
     predicted = [p >= 0.5 for p in probabilities]
 
+    within = cross_val_predict(model, test_text, [e["Type"] == "Phishing" for _, e in test],
+                               cv=within_set_folds(test), method="predict_proba")[:, 1]
+    within_predicted = [p >= 0.5 for p in within]
+
     report = {
         "train_counts": {"phishing": sum(train_labels), "valid": len(train_labels) - sum(train_labels)},
         "cross_validation_on_training_data": cv,
-        "test": {},
+        "test": metrics_by_group(test, predicted),
+        "within_set_cross_validation": metrics_by_group(test, within_predicted),
         "mean_latency_seconds": sum(latencies) / len(latencies),
     }
-    for group in ("human", "llm"):
-        rows = [i for i, (g, _) in enumerate(test) if g == group]
-        report["test"][group] = metrics([test[i][1]["Type"] == "Phishing" for i in rows],
-                                        [predicted[i] for i in rows])
 
     RESULTS_DIR.mkdir(exist_ok=True)
     (RESULTS_DIR / "baseline_metrics.json").write_text(json.dumps(report, indent=2))
     with open(RESULTS_DIR / "baseline_predictions.csv", "w", newline="") as f:
         out = csv.writer(f)
-        out.writerow(["group", "id", "original_id", "truth", "prediction", "phishing_probability"])
-        for (group, email), guess, probability in zip(test, predicted, probabilities):
+        out.writerow(["group", "id", "original_id", "truth", "prediction", "phishing_probability",
+                      "within_set_prediction", "within_set_probability"])
+        for i, (group, email) in enumerate(test):
             out.writerow([group, email["No."], email["Original_ID"], email["Type"],
-                          "Phishing" if guess else "Valid", f"{probability:.4f}"])
+                          "Phishing" if predicted[i] else "Valid", f"{probabilities[i]:.4f}",
+                          "Phishing" if within_predicted[i] else "Valid", f"{within[i]:.4f}"])
 
     print(json.dumps(report, indent=2))
 
