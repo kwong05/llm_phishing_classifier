@@ -26,7 +26,7 @@ def prompt_model_openai(tuple_model_session, dev_prompt, user_sample):
 
     response = model_obj.responses.create(
         model="gpt-6-luna",
-        reasoning={"effort":"max"}, # TODO different reasoning levels?
+        reasoning={"effort":"low"}, # TODO different reasoning levels?
         input=[
             {"role":"developer", "content": dev_prompt},
             {"role":"user", "content": user_sample}
